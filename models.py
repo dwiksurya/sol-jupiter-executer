@@ -25,10 +25,11 @@ class Position:
     symbol: str
     amount_sol: float
     token_amount_atomic: int = 0
-    entry_price: float = 0.0
+    entry_value_sol: float = 0.0
     opened_at: float = 0.0
-    stop_loss_price: float = 0.0
-    take_profit_price: float = 0.0
+    stop_loss_pct: float = -4.0
+    take_profit_pct: float = 10.0
+    trailing_floor_pct: float = -4.0
     tx_signature: str = ""
 
 

@@ -26,6 +26,7 @@ python bot.py
 - `/pause` -> manual pause 24h
 - `/close` -> close current open position to SOL
 - `/signal <json>` -> run filters and execute OPEN/NO_TRADE JSON
+- Auto-monitor loop (every 60s): SL/TP/trailing/time-stop close
 
 ## `/signal` payload example
 ```json

@@ -39,6 +39,7 @@ async def status(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "consecutive_losses": st.consecutive_losses,
         "paused": time.time() < st.pause_until_ts,
         "open_position": st.open_position.symbol if st.open_position else None,
+        "trailing_floor_pct": st.open_position.trailing_floor_pct if st.open_position else None,
     }))
 
 
@@ -56,19 +57,14 @@ async def pause(update: Update, context: ContextTypes.DEFAULT_TYPE):
     }))
 
 
-async def close(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not _authorized(update):
-        return
-    st = store.load()
-    if not st.open_position:
-        await update.message.reply_text(json.dumps(no_trade("INSUFFICIENT_DATA", "No open position")))
-        return
-
+async def _execute_close(st, reason_code: str, notes: str):
     p = st.open_position
+    if not p:
+        return False, no_trade("INSUFFICIENT_DATA", "No open position")
+
     amount_atomic = int(p.token_amount_atomic)
     if amount_atomic <= 0:
-        await update.message.reply_text(json.dumps(no_trade("INSUFFICIENT_DATA", "Missing token amount for close", p.symbol, p.output_mint)))
-        return
+        return False, no_trade("INSUFFICIENT_DATA", "Missing token amount for close", p.symbol, p.output_mint)
 
     cmd = {
         "action": "CLOSE",
@@ -76,17 +72,83 @@ async def close(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "pair": {"inputMint": p.output_mint, "outputMint": SOL_MINT},
         "amount": {"type": "PERCENT", "value": 100},
         "slippageBps": cfg.default_slippage_bps,
-        "reason_code": "MANUAL",
-        "details": {"notes": "manual close"},
+        "reason_code": reason_code,
+        "details": {"notes": notes},
     }
 
     result = await executor.close_position(cmd, amount_atomic)
-    if result.get("ok"):
-        st.open_position = None
-        store.save(st)
-        await update.message.reply_text(json.dumps(cmd))
+    if not result.get("ok"):
+        return False, no_trade("SETUP_NOT_MET", "Close failed or not confirmed", p.symbol, p.output_mint)
+
+    out_amount = float(result.get("outAmount") or 0) / 1_000_000_000
+    pnl_sol = out_amount - p.entry_value_sol
+
+    if st.day_start_balance_sol > 0:
+        st.daily_pnl_pct += (pnl_sol / st.day_start_balance_sol)
+
+    if pnl_sol < 0:
+        st.consecutive_losses += 1
     else:
-        await update.message.reply_text(json.dumps(no_trade("SETUP_NOT_MET", "Close failed or not confirmed", p.symbol, p.output_mint)))
+        st.consecutive_losses = 0
+
+    if st.consecutive_losses >= cfg.max_consecutive_losses or st.daily_pnl_pct <= -cfg.max_daily_loss_pct:
+        st.pause_until_ts = time.time() + 1440 * 60
+
+    st.open_position = None
+    store.save(st)
+    cmd["details"]["notes"] = f"{notes}; tx={result.get('signature','')}; pnl_sol={round(pnl_sol,6)}"
+    return True, cmd
+
+
+async def close(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not _authorized(update):
+        return
+    st = store.load()
+    ok, payload = await _execute_close(st, "MANUAL", "manual close")
+    await update.message.reply_text(json.dumps(payload))
+
+
+async def monitor_positions(context: ContextTypes.DEFAULT_TYPE):
+    st = store.load()
+    p = st.open_position
+    if not p:
+        return
+
+    try:
+        quote = await executor.get_quote(p.output_mint, SOL_MINT, int(p.token_amount_atomic), cfg.default_slippage_bps)
+        current_sol = float(quote.get("outAmount") or 0) / 1_000_000_000
+        if p.entry_value_sol <= 0:
+            return
+        pnl_pct = ((current_sol - p.entry_value_sol) / p.entry_value_sol) * 100
+
+        # trailing floor updates
+        updated = False
+        if pnl_pct >= 12 and p.trailing_floor_pct < 5:
+            p.trailing_floor_pct = 5
+            updated = True
+        elif pnl_pct >= 8 and p.trailing_floor_pct < 0:
+            p.trailing_floor_pct = 0
+            updated = True
+        if updated:
+            st.open_position = p
+            store.save(st)
+
+        minutes_open = (time.time() - p.opened_at) / 60
+        reason = None
+        if pnl_pct <= -4:
+            reason = "STOP_LOSS"
+        elif pnl_pct >= 10:
+            reason = "TAKE_PROFIT"
+        elif pnl_pct <= p.trailing_floor_pct and p.trailing_floor_pct >= 0:
+            reason = "TRAIL_UPDATE"
+        elif minutes_open >= cfg.max_position_minutes and pnl_pct <= 0:
+            reason = "TIME_STOP"
+
+        if reason:
+            ok, payload = await _execute_close(st, reason, f"auto close pnl={round(pnl_pct,2)}%")
+            await context.bot.send_message(chat_id=int(cfg.allowed_chat_id), text=json.dumps(payload))
+    except Exception as e:
+        logging.exception("monitor_positions error: %s", e)
 
 
 async def signal(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -184,16 +246,19 @@ async def signal(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     result = await executor.open_position(cmd)
     if result.get("ok"):
+        if st.day_start_balance_sol <= 0:
+            st.day_start_balance_sol = wallet_sol
         st.open_position = Position(
             input_mint=SOL_MINT,
             output_mint=t.mint,
             symbol=t.symbol,
             amount_sol=size,
             token_amount_atomic=int(result.get("outAmount") or 0),
-            entry_price=0.0,
+            entry_value_sol=size,
             opened_at=time.time(),
-            stop_loss_price=0.0,
-            take_profit_price=0.0,
+            stop_loss_pct=-4.0,
+            take_profit_pct=10.0,
+            trailing_floor_pct=-4.0,
             tx_signature=result.get("signature", ""),
         )
         store.save(st)
@@ -213,6 +278,7 @@ async def main():
     app.add_handler(CommandHandler("pause", pause))
     app.add_handler(CommandHandler("close", close))
     app.add_handler(CommandHandler("signal", signal))
+    app.job_queue.run_repeating(monitor_positions, interval=60, first=20)
     await app.initialize()
     await app.start()
     await app.updater.start_polling()

@@ -48,6 +48,19 @@ def _score_candidate(token: dict) -> float:
     return (vol / 10000) + (liq / 50000) - (holder / 50) - (slip / 150)
 
 
+def _event(event: str, status: str, reason: str = "", details: dict | None = None):
+    return {
+        "event": event,
+        "status": status,
+        "reason": reason,
+        "details": details or {}
+    }
+
+
+async def _notify(context: ContextTypes.DEFAULT_TYPE, event: str, status: str, reason: str = "", details: dict | None = None):
+    await context.bot.send_message(chat_id=int(cfg.allowed_chat_id), text=json.dumps(_event(event, status, reason, details)))
+
+
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not _authorized(update):
         return
@@ -171,7 +184,7 @@ async def monitor_positions(context: ContextTypes.DEFAULT_TYPE):
 
         if reason:
             ok, payload = await _execute_close(st, reason, f"auto close pnl={round(pnl_pct,2)}%")
-            await context.bot.send_message(chat_id=int(cfg.allowed_chat_id), text=json.dumps(payload))
+            await _notify(context, "CLOSE_SUCCESS" if ok else "CLOSE_FAILED", "OK" if ok else "FAIL", reason, payload)
     except Exception as e:
         logging.exception("monitor_positions error: %s", e)
 
@@ -326,8 +339,12 @@ async def scanner_loop(context: ContextTypes.DEFAULT_TYPE):
                 for x in items:
                     x["wallet_sol"] = wallet_sol
             _save_watchlist(items)
+            await _notify(context, "SCAN_OK", "OK", details={"count": len(items)})
+        else:
+            await _notify(context, "SCAN_OK", "EMPTY", "no_candidates")
     except Exception as e:
         logging.exception("scanner_loop error: %s", e)
+        await _notify(context, "SCAN_FAILED", "FAIL", "scanner_error", {"error": str(e)})
 
 
 async def auto_entry_loop(context: ContextTypes.DEFAULT_TYPE):
@@ -348,7 +365,16 @@ async def auto_entry_loop(context: ContextTypes.DEFAULT_TYPE):
         token.setdefault("wallet_sol", st.day_start_balance_sol if st.day_start_balance_sol > 0 else token.get("wallet_sol", 0))
         out = await _process_signal_payload(token)
         if out.get("action") == "OPEN":
-            await context.bot.send_message(chat_id=int(cfg.allowed_chat_id), text=json.dumps(out))
+            await _notify(context, "OPEN_SUCCESS", "OK", details=out)
+            return
+        else:
+            await _notify(
+                context,
+                "OPEN_FAILED",
+                "FAIL",
+                out.get("reason_code", "UNKNOWN"),
+                {"token": out.get("details", {}).get("token", {}), "failed_checks": out.get("details", {}).get("failed_checks", [])},
+            )
             return
 
 

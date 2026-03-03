@@ -32,6 +32,7 @@ python bot.py
 - Auto-monitor loop (every 60s): SL/TP/trailing/time-stop close
 - Auto-scanner loop (every 180s): refresh watchlist while auto-entry is enabled
 - Auto-entry loop (every 45s): scans watchlist and opens best valid candidate
+- Event notification format (JSON): `SCAN_OK`, `SCAN_FAILED`, `OPEN_SUCCESS`, `OPEN_FAILED`, `CLOSE_SUCCESS`, `CLOSE_FAILED`
 
 ## `/signal` payload example
 ```json

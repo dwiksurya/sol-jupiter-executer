@@ -41,9 +41,11 @@ async def enrich_token(mint: str) -> Dict[str, Any] | None:
     base = p.get("baseToken") or {}
     liq = float((p.get("liquidity") or {}).get("usd") or 0)
     vol1h = float((p.get("volume") or {}).get("h1") or 0)
-    chg5m = float((p.get("priceChange") or {}).get("m5") or 0)
-    buys = float(((p.get("txns") or {}).get("m5") or {}).get("buys") or 0)
-    sells = float(((p.get("txns") or {}).get("m5") or {}).get("sells") or 0)
+    # Prefer 1-minute momentum/txns when available, fallback to 5-minute
+    chg1m = float((p.get("priceChange") or {}).get("m1") or (p.get("priceChange") or {}).get("m5") or 0)
+    txns_1m_or_5m = ((p.get("txns") or {}).get("m1") or (p.get("txns") or {}).get("m5") or {})
+    buys = float(txns_1m_or_5m.get("buys") or 0)
+    sells = float(txns_1m_or_5m.get("sells") or 0)
 
     # safety flags unavailable from dexscreener => set conservative defaults false-positive safe
     # user can override with /setwatchlist manual data when available.
@@ -57,7 +59,7 @@ async def enrich_token(mint: str) -> Dict[str, Any] | None:
         "freeze_authority_disabled": True,
         "mint_authority_disabled": True,
         "scam_flags": [],
-        "momentum_positive": chg5m > 0 and buys >= sells,
+        "momentum_positive": chg1m > 0 and buys >= sells,
         "volume_increasing": vol1h > 25000,
         "required_slippage_bps": 50,
     }

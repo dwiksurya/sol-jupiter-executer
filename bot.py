@@ -11,6 +11,7 @@ from jupiter_executor import JupiterExecutor
 from models import TokenStats, no_trade, Position
 from risk_engine import check_global_risk, setup_checks, slippage_check, token_safety_checks
 from state_store import StateStore
+from scanner import scan_candidates
 
 cfg = load_config()
 store = StateStore(cfg.state_file)
@@ -294,6 +295,41 @@ async def setwatchlist(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text(json.dumps(no_trade("INSUFFICIENT_DATA", "Invalid watchlist JSON array")))
 
 
+async def scanwatchlist(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not _authorized(update):
+        return
+    try:
+        items = await scan_candidates()
+        _save_watchlist(items)
+        await update.message.reply_text(json.dumps({"action": "SCAN", "saved": len(items)}))
+    except Exception as e:
+        await update.message.reply_text(json.dumps(no_trade("INSUFFICIENT_DATA", f"scan failed: {e}")))
+
+
+async def scanner_loop(context: ContextTypes.DEFAULT_TYPE):
+    st = store.load()
+    if not st.auto_entry_enabled:
+        return
+    if st.open_position is not None:
+        return
+    try:
+        items = await scan_candidates()
+        if items:
+            # preserve wallet_sol if already set in existing list
+            existing = _load_watchlist()
+            wallet_sol = 0
+            for x in existing:
+                if x.get("wallet_sol"):
+                    wallet_sol = x.get("wallet_sol")
+                    break
+            if wallet_sol:
+                for x in items:
+                    x["wallet_sol"] = wallet_sol
+            _save_watchlist(items)
+    except Exception as e:
+        logging.exception("scanner_loop error: %s", e)
+
+
 async def auto_entry_loop(context: ContextTypes.DEFAULT_TYPE):
     st = store.load()
     if not st.auto_entry_enabled:
@@ -326,7 +362,9 @@ async def main():
     app.add_handler(CommandHandler("autoon", autoon))
     app.add_handler(CommandHandler("autooff", autooff))
     app.add_handler(CommandHandler("setwatchlist", setwatchlist))
+    app.add_handler(CommandHandler("scanwatchlist", scanwatchlist))
     app.job_queue.run_repeating(monitor_positions, interval=60, first=20)
+    app.job_queue.run_repeating(scanner_loop, interval=180, first=15)
     app.job_queue.run_repeating(auto_entry_loop, interval=45, first=25)
     await app.initialize()
     await app.start()

@@ -6,7 +6,8 @@ High-risk controller scaffold with strict risk gates and safety checks.
 - Never put seed phrase in code/chat.
 - Use a **small hot wallet** only.
 - `WALLET_PRIVATE_KEY` must be set via environment (not hardcoded).
-- Current scaffold validates Jupiter quote and outputs OPEN command JSON; transaction signing/sending is intentionally left as TODO in `jupiter_executor.py` for safer rollout.
+- Executor now performs real Jupiter swap execution (quote -> swap tx -> sign -> send -> confirm).
+- Use small hot-wallet balance only.
 
 ## Setup
 ```bash
@@ -23,7 +24,8 @@ python bot.py
 - `/start` -> health check
 - `/status` -> risk state snapshot
 - `/pause` -> manual pause 24h
-- `/signal <json>` -> run filters and emit OPEN/NO_TRADE JSON
+- `/close` -> close current open position to SOL
+- `/signal <json>` -> run filters and execute OPEN/NO_TRADE JSON
 
 ## `/signal` payload example
 ```json
@@ -45,6 +47,6 @@ python bot.py
 ```
 
 ## Next step (recommended)
-1. Add signing/sending with `solders` or `solana-py` in `jupiter_executor.py`.
-2. Add position watcher for SL/TP/time-stop auto-close.
-3. Add durable PnL accounting from on-chain fills.
+1. Add position watcher for SL/TP/time-stop auto-close.
+2. Add durable PnL accounting from on-chain fills.
+3. Add webhook source for scanner/autonomous loop input.

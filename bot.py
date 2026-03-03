@@ -13,7 +13,7 @@ from state_store import StateStore
 
 cfg = load_config()
 store = StateStore(cfg.state_file)
-executor = JupiterExecutor(cfg.solana_rpc_url)
+executor = JupiterExecutor(cfg.solana_rpc_url, cfg.wallet_private_key)
 
 logging.basicConfig(filename=cfg.log_file, level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 
@@ -54,6 +54,39 @@ async def pause(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "reason_code": "MANUAL",
         "details": {"notes": "manual pause from telegram"}
     }))
+
+
+async def close(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not _authorized(update):
+        return
+    st = store.load()
+    if not st.open_position:
+        await update.message.reply_text(json.dumps(no_trade("INSUFFICIENT_DATA", "No open position")))
+        return
+
+    p = st.open_position
+    amount_atomic = int(p.token_amount_atomic)
+    if amount_atomic <= 0:
+        await update.message.reply_text(json.dumps(no_trade("INSUFFICIENT_DATA", "Missing token amount for close", p.symbol, p.output_mint)))
+        return
+
+    cmd = {
+        "action": "CLOSE",
+        "router": "JUPITER",
+        "pair": {"inputMint": p.output_mint, "outputMint": SOL_MINT},
+        "amount": {"type": "PERCENT", "value": 100},
+        "slippageBps": cfg.default_slippage_bps,
+        "reason_code": "MANUAL",
+        "details": {"notes": "manual close"},
+    }
+
+    result = await executor.close_position(cmd, amount_atomic)
+    if result.get("ok"):
+        st.open_position = None
+        store.save(st)
+        await update.message.reply_text(json.dumps(cmd))
+    else:
+        await update.message.reply_text(json.dumps(no_trade("SETUP_NOT_MET", "Close failed or not confirmed", p.symbol, p.output_mint)))
 
 
 async def signal(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -149,12 +182,28 @@ async def signal(update: Update, context: ContextTypes.DEFAULT_TYPE):
         }
     }
 
-    # Dry-safe scaffold: validates quote only
     result = await executor.open_position(cmd)
     if result.get("ok"):
-        await update.message.reply_text(json.dumps(cmd))
+        st.open_position = Position(
+            input_mint=SOL_MINT,
+            output_mint=t.mint,
+            symbol=t.symbol,
+            amount_sol=size,
+            token_amount_atomic=int(result.get("outAmount") or 0),
+            entry_price=0.0,
+            opened_at=time.time(),
+            stop_loss_price=0.0,
+            take_profit_price=0.0,
+            tx_signature=result.get("signature", ""),
+        )
+        store.save(st)
+
+        out = dict(cmd)
+        out["details"] = dict(out["details"])
+        out["details"]["notes"] = f"opened tx={result.get('signature','')} impact={result.get('priceImpactPct','n/a')}"
+        await update.message.reply_text(json.dumps(out))
     else:
-        await update.message.reply_text(json.dumps(no_trade("SETUP_NOT_MET", "Executor failed", t.symbol, t.mint)))
+        await update.message.reply_text(json.dumps(no_trade("SETUP_NOT_MET", "Executor failed or not confirmed", t.symbol, t.mint)))
 
 
 async def main():
@@ -162,6 +211,7 @@ async def main():
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("status", status))
     app.add_handler(CommandHandler("pause", pause))
+    app.add_handler(CommandHandler("close", close))
     app.add_handler(CommandHandler("signal", signal))
     await app.initialize()
     await app.start()

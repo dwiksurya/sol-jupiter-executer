@@ -24,10 +24,12 @@ class Position:
     output_mint: str
     symbol: str
     amount_sol: float
-    entry_price: float
-    opened_at: float
-    stop_loss_price: float
-    take_profit_price: float
+    token_amount_atomic: int = 0
+    entry_price: float = 0.0
+    opened_at: float = 0.0
+    stop_loss_price: float = 0.0
+    take_profit_price: float = 0.0
+    tx_signature: str = ""
 
 
 @dataclass

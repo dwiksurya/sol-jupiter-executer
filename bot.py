@@ -59,7 +59,16 @@ def _event(event: str, status: str, reason: str = "", details: dict | None = Non
 
 def _format_event_text(event: str, status: str, reason: str = "", details: dict | None = None) -> str:
     details = details or {}
-    lines = [f"Event: {event}", f"Status: {status}"]
+    emoji = {
+        "SCAN_OK": "🔎",
+        "SCAN_FAILED": "❌",
+        "OPEN_SUCCESS": "✅",
+        "OPEN_FAILED": "⚠️",
+        "CLOSE_SUCCESS": "🏁",
+        "CLOSE_FAILED": "❌",
+    }.get(event, "ℹ️")
+
+    lines = [f"{emoji} {event}", f"Status: {status}"]
     if reason:
         lines.append(f"Reason: {reason}")
 
@@ -79,6 +88,12 @@ def _format_event_text(event: str, status: str, reason: str = "", details: dict 
             lines.append(f"Notes: {note}")
         if "count" in details:
             lines.append(f"Count: {details.get('count')}")
+
+        cands = details.get("candidates")
+        if isinstance(cands, list) and cands:
+            lines.append("Candidates:")
+            for c in cands[:8]:
+                lines.append(f"- {c}")
 
     return "\n".join(lines)
 
@@ -349,9 +364,15 @@ async def scanwatchlist(update: Update, context: ContextTypes.DEFAULT_TYPE):
     try:
         items = await scan_candidates()
         _save_watchlist(items)
-        await update.message.reply_text(f"Scan selesai. Kandidat tersimpan: {len(items)}")
+        if not items:
+            await update.message.reply_text("🔎 Scan selesai, tapi belum ada kandidat yang lolos.")
+            return
+        lines = [f"🔎 Scan selesai. Kandidat tersimpan: {len(items)}"]
+        for t in items[:8]:
+            lines.append(f"- {t.get('symbol','UNK')} | liq ${int(float(t.get('liquidity_usd',0))):,} | vol1h ${int(float(t.get('volume_1h_usd',0))):,}")
+        await update.message.reply_text("\n".join(lines))
     except Exception as e:
-        await update.message.reply_text(json.dumps(no_trade("INSUFFICIENT_DATA", f"scan failed: {e}")))
+        await update.message.reply_text(f"❌ Scan gagal: {e}")
 
 
 async def scanner_loop(context: ContextTypes.DEFAULT_TYPE):
@@ -374,7 +395,8 @@ async def scanner_loop(context: ContextTypes.DEFAULT_TYPE):
                 for x in items:
                     x["wallet_sol"] = wallet_sol
             _save_watchlist(items)
-            await _notify(context, "SCAN_OK", "OK", details={"count": len(items)})
+            cand_list = [f"{x.get('symbol','UNK')} | liq ${int(float(x.get('liquidity_usd',0))):,} | vol1h ${int(float(x.get('volume_1h_usd',0))):,}" for x in items[:8]]
+            await _notify(context, "SCAN_OK", "OK", details={"count": len(items), "candidates": cand_list})
         else:
             await _notify(context, "SCAN_OK", "EMPTY", "no_candidates")
     except Exception as e:

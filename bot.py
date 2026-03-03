@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+import os
 import time
 from telegram import Update
 from telegram.ext import Application, CommandHandler, ContextTypes
@@ -18,10 +19,32 @@ executor = JupiterExecutor(cfg.solana_rpc_url, cfg.wallet_private_key)
 logging.basicConfig(filename=cfg.log_file, level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 
 SOL_MINT = "So11111111111111111111111111111111111111112"
+WATCHLIST_FILE = "watchlist.json"
 
 
 def _authorized(update: Update) -> bool:
     return str(update.effective_chat.id) == str(cfg.allowed_chat_id)
+
+
+def _load_watchlist():
+    if not os.path.exists(WATCHLIST_FILE):
+        return []
+    with open(WATCHLIST_FILE, "r", encoding="utf-8") as f:
+        data = json.load(f)
+        return data if isinstance(data, list) else []
+
+
+def _save_watchlist(items):
+    with open(WATCHLIST_FILE, "w", encoding="utf-8") as f:
+        json.dump(items, f, ensure_ascii=False, indent=2)
+
+
+def _score_candidate(token: dict) -> float:
+    liq = float(token.get("liquidity_usd", 0))
+    vol = float(token.get("volume_1h_usd", 0))
+    holder = float(token.get("top5_holder_pct_ex_lp", 100))
+    slip = float(token.get("required_slippage_bps", 999))
+    return (vol / 10000) + (liq / 50000) - (holder / 50) - (slip / 150)
 
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -40,6 +63,7 @@ async def status(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "paused": time.time() < st.pause_until_ts,
         "open_position": st.open_position.symbol if st.open_position else None,
         "trailing_floor_pct": st.open_position.trailing_floor_pct if st.open_position else None,
+        "auto_entry_enabled": st.auto_entry_enabled,
     }))
 
 
@@ -151,26 +175,12 @@ async def monitor_positions(context: ContextTypes.DEFAULT_TYPE):
         logging.exception("monitor_positions error: %s", e)
 
 
-async def signal(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not _authorized(update):
-        return
-    if not context.args:
-        await update.message.reply_text(json.dumps(no_trade("INSUFFICIENT_DATA", "Use /signal <json_payload>")))
-        return
-
-    raw = " ".join(context.args)
-    try:
-        payload = json.loads(raw)
-    except Exception:
-        await update.message.reply_text(json.dumps(no_trade("INSUFFICIENT_DATA", "Invalid JSON payload")))
-        return
-
+async def _process_signal_payload(payload: dict):
     required = ["symbol", "mint", "age_minutes", "liquidity_usd", "volume_1h_usd", "top5_holder_pct_ex_lp",
-                "freeze_authority_disabled", "mint_authority_disabled", "momentum_positive", "volume_increasing"]
+                "freeze_authority_disabled", "mint_authority_disabled", "momentum_positive", "volume_increasing", "wallet_sol"]
     missing = [k for k in required if k not in payload]
     if missing:
-        await update.message.reply_text(json.dumps(no_trade("INSUFFICIENT_DATA", f"Missing fields: {', '.join(missing)}")))
-        return
+        return no_trade("INSUFFICIENT_DATA", f"Missing fields: {', '.join(missing)}")
 
     t = TokenStats(
         symbol=payload["symbol"],
@@ -190,85 +200,120 @@ async def signal(update: Update, context: ContextTypes.DEFAULT_TYPE):
     st = store.load()
     ok, risk_reason = check_global_risk(cfg, st)
     if not ok:
-        reason = "RISK_BLOCK" if risk_reason == "RISK_BLOCK" else risk_reason
         if risk_reason in ("LOSS_STREAK", "DAILY_LOSS_LIMIT"):
             st.pause_until_ts = time.time() + 1440 * 60
             store.save(st)
-            await update.message.reply_text(json.dumps({
-                "action": "PAUSE", "duration_minutes": 1440,
-                "reason_code": "LOSS_STREAK" if risk_reason == "LOSS_STREAK" else "DAILY_LOSS_LIMIT",
-                "details": {"notes": "auto-pause risk control"}
-            }))
-            return
-        await update.message.reply_text(json.dumps(no_trade(reason, "Risk gate blocked", t.symbol, t.mint)))
-        return
+            return {"action": "PAUSE", "duration_minutes": 1440, "reason_code": risk_reason, "details": {"notes": "auto-pause risk control"}}
+        return no_trade("RISK_BLOCK", "Risk gate blocked", t.symbol, t.mint)
 
     failed = token_safety_checks(cfg, t) + setup_checks(t) + slippage_check(cfg, t)
     if failed:
-        reason = "SAFETY_FAIL" if any(x in failed for x in [
-            "freeze_authority_not_disabled", "mint_authority_not_disabled", "holder_concentration_too_high", "token_too_new", "scam_flags_present"
-        ]) else "SETUP_NOT_MET"
+        reason = "SAFETY_FAIL" if any(x in failed for x in ["freeze_authority_not_disabled", "mint_authority_not_disabled", "holder_concentration_too_high", "token_too_new", "scam_flags_present"]) else "SETUP_NOT_MET"
         if "slippage_too_high" in failed:
             reason = "SLIPPAGE_TOO_HIGH"
-        await update.message.reply_text(json.dumps(no_trade(reason, "Checks failed", t.symbol, t.mint, failed)))
-        return
+        return no_trade(reason, "Checks failed", t.symbol, t.mint, failed)
 
     wallet_sol = float(payload.get("wallet_sol", 0.0))
-    if wallet_sol <= 0:
-        await update.message.reply_text(json.dumps(no_trade("INSUFFICIENT_DATA", "wallet_sol is required", t.symbol, t.mint)))
-        return
-
     size = min(cfg.max_alloc_pct * wallet_sol, cfg.max_sol_per_trade)
     if size < cfg.min_sol_per_trade:
-        await update.message.reply_text(json.dumps(no_trade("TOO_SMALL", "Trade size below minimum", t.symbol, t.mint)))
-        return
+        return no_trade("TOO_SMALL", "Trade size below minimum", t.symbol, t.mint)
 
     cmd = {
-        "action": "OPEN",
-        "router": "JUPITER",
+        "action": "OPEN", "router": "JUPITER",
         "pair": {"inputMint": SOL_MINT, "outputMint": t.mint},
         "amount": {"type": "SOL", "value": round(size, 6)},
         "slippageBps": min(max(cfg.default_slippage_bps, t.required_slippage_bps), cfg.max_slippage_bps),
         "risk": {"stopLossPct": 4.0, "takeProfitPct": 10.0, "maxPositionMinutes": cfg.max_position_minutes},
         "reason_code": "SAFETY_OK_SETUP_OK",
-        "details": {
-            "token": {
-                "symbol": t.symbol,
-                "mint": t.mint,
-                "age_minutes": t.age_minutes,
-                "liquidity_usd": t.liquidity_usd,
-                "volume_1h_usd": t.volume_1h_usd,
-            },
-            "confidence": "MEDIUM",
-            "notes": "executor prechecks passed"
-        }
+        "details": {"token": {"symbol": t.symbol, "mint": t.mint, "age_minutes": t.age_minutes, "liquidity_usd": t.liquidity_usd, "volume_1h_usd": t.volume_1h_usd}, "confidence": "MEDIUM", "notes": "executor prechecks passed"}
     }
 
     result = await executor.open_position(cmd)
-    if result.get("ok"):
-        if st.day_start_balance_sol <= 0:
-            st.day_start_balance_sol = wallet_sol
-        st.open_position = Position(
-            input_mint=SOL_MINT,
-            output_mint=t.mint,
-            symbol=t.symbol,
-            amount_sol=size,
-            token_amount_atomic=int(result.get("outAmount") or 0),
-            entry_value_sol=size,
-            opened_at=time.time(),
-            stop_loss_pct=-4.0,
-            take_profit_pct=10.0,
-            trailing_floor_pct=-4.0,
-            tx_signature=result.get("signature", ""),
-        )
-        store.save(st)
+    if not result.get("ok"):
+        return no_trade("SETUP_NOT_MET", "Executor failed or not confirmed", t.symbol, t.mint)
 
-        out = dict(cmd)
-        out["details"] = dict(out["details"])
-        out["details"]["notes"] = f"opened tx={result.get('signature','')} impact={result.get('priceImpactPct','n/a')}"
-        await update.message.reply_text(json.dumps(out))
-    else:
-        await update.message.reply_text(json.dumps(no_trade("SETUP_NOT_MET", "Executor failed or not confirmed", t.symbol, t.mint)))
+    if st.day_start_balance_sol <= 0:
+        st.day_start_balance_sol = wallet_sol
+    st.open_position = Position(
+        input_mint=SOL_MINT, output_mint=t.mint, symbol=t.symbol, amount_sol=size,
+        token_amount_atomic=int(result.get("outAmount") or 0), entry_value_sol=size,
+        opened_at=time.time(), stop_loss_pct=-4.0, take_profit_pct=10.0,
+        trailing_floor_pct=-4.0, tx_signature=result.get("signature", ""),
+    )
+    store.save(st)
+    cmd["details"]["notes"] = f"opened tx={result.get('signature','')} impact={result.get('priceImpactPct','n/a')}"
+    return cmd
+
+
+async def signal(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not _authorized(update):
+        return
+    if not context.args:
+        await update.message.reply_text(json.dumps(no_trade("INSUFFICIENT_DATA", "Use /signal <json_payload>")))
+        return
+    try:
+        payload = json.loads(" ".join(context.args))
+    except Exception:
+        await update.message.reply_text(json.dumps(no_trade("INSUFFICIENT_DATA", "Invalid JSON payload")))
+        return
+    out = await _process_signal_payload(payload)
+    await update.message.reply_text(json.dumps(out))
+
+
+async def autoon(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not _authorized(update):
+        return
+    st = store.load()
+    st.auto_entry_enabled = True
+    store.save(st)
+    await update.message.reply_text(json.dumps({"action": "AUTO_ENTRY", "enabled": True}))
+
+
+async def autooff(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not _authorized(update):
+        return
+    st = store.load()
+    st.auto_entry_enabled = False
+    store.save(st)
+    await update.message.reply_text(json.dumps({"action": "AUTO_ENTRY", "enabled": False}))
+
+
+async def setwatchlist(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not _authorized(update):
+        return
+    if not context.args:
+        await update.message.reply_text(json.dumps({"action": "WATCHLIST", "notes": "Use /setwatchlist <json_array>"}))
+        return
+    try:
+        items = json.loads(" ".join(context.args))
+        if not isinstance(items, list):
+            raise ValueError("must be array")
+        _save_watchlist(items)
+        await update.message.reply_text(json.dumps({"action": "WATCHLIST", "count": len(items)}))
+    except Exception:
+        await update.message.reply_text(json.dumps(no_trade("INSUFFICIENT_DATA", "Invalid watchlist JSON array")))
+
+
+async def auto_entry_loop(context: ContextTypes.DEFAULT_TYPE):
+    st = store.load()
+    if not st.auto_entry_enabled:
+        return
+    ok, _ = check_global_risk(cfg, st)
+    if not ok:
+        return
+
+    watch = _load_watchlist()
+    if not watch:
+        return
+
+    ranked = sorted(watch, key=_score_candidate, reverse=True)
+    for token in ranked:
+        token = dict(token)
+        token.setdefault("wallet_sol", st.day_start_balance_sol if st.day_start_balance_sol > 0 else token.get("wallet_sol", 0))
+        out = await _process_signal_payload(token)
+        if out.get("action") == "OPEN":
+            await context.bot.send_message(chat_id=int(cfg.allowed_chat_id), text=json.dumps(out))
+            return
 
 
 async def main():
@@ -278,7 +323,11 @@ async def main():
     app.add_handler(CommandHandler("pause", pause))
     app.add_handler(CommandHandler("close", close))
     app.add_handler(CommandHandler("signal", signal))
+    app.add_handler(CommandHandler("autoon", autoon))
+    app.add_handler(CommandHandler("autooff", autooff))
+    app.add_handler(CommandHandler("setwatchlist", setwatchlist))
     app.job_queue.run_repeating(monitor_positions, interval=60, first=20)
+    app.job_queue.run_repeating(auto_entry_loop, interval=45, first=25)
     await app.initialize()
     await app.start()
     await app.updater.start_polling()

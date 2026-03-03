@@ -26,7 +26,10 @@ python bot.py
 - `/pause` -> manual pause 24h
 - `/close` -> close current open position to SOL
 - `/signal <json>` -> run filters and execute OPEN/NO_TRADE JSON
+- `/setwatchlist <json_array>` -> set auto-entry candidates
+- `/autoon` / `/autooff` -> toggle full auto entry
 - Auto-monitor loop (every 60s): SL/TP/trailing/time-stop close
+- Auto-entry loop (every 45s): scans watchlist and opens best valid candidate
 
 ## `/signal` payload example
 ```json

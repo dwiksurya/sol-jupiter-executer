@@ -40,6 +40,7 @@ class State:
     consecutive_losses: int = 0
     open_position: Optional[Position] = None
     pause_until_ts: float = 0.0
+    auto_entry_enabled: bool = False
 
 
 class Action:

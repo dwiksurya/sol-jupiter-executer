@@ -18,6 +18,7 @@ class StateStore:
             daily_pnl_pct=raw.get("daily_pnl_pct", 0.0),
             consecutive_losses=raw.get("consecutive_losses", 0),
             pause_until_ts=raw.get("pause_until_ts", 0.0),
+            auto_entry_enabled=raw.get("auto_entry_enabled", False),
         )
         p = raw.get("open_position")
         if p:

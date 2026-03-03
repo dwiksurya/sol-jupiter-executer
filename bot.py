@@ -57,8 +57,35 @@ def _event(event: str, status: str, reason: str = "", details: dict | None = Non
     }
 
 
+def _format_event_text(event: str, status: str, reason: str = "", details: dict | None = None) -> str:
+    details = details or {}
+    lines = [f"Event: {event}", f"Status: {status}"]
+    if reason:
+        lines.append(f"Reason: {reason}")
+
+    token = details.get("token") if isinstance(details, dict) else None
+    if token:
+        sym = token.get("symbol", "")
+        mint = token.get("mint", "")
+        lines.append(f"Token: {sym} ({mint})")
+
+    failed = details.get("failed_checks") if isinstance(details, dict) else None
+    if failed:
+        lines.append("Failed checks: " + ", ".join(failed))
+
+    if isinstance(details, dict):
+        note = details.get("notes")
+        if note:
+            lines.append(f"Notes: {note}")
+        if "count" in details:
+            lines.append(f"Count: {details.get('count')}")
+
+    return "\n".join(lines)
+
+
 async def _notify(context: ContextTypes.DEFAULT_TYPE, event: str, status: str, reason: str = "", details: dict | None = None):
-    await context.bot.send_message(chat_id=int(cfg.allowed_chat_id), text=json.dumps(_event(event, status, reason, details)))
+    text = _format_event_text(event, status, reason, details)
+    await context.bot.send_message(chat_id=int(cfg.allowed_chat_id), text=text)
 
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -71,14 +98,17 @@ async def status(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not _authorized(update):
         return
     st = store.load()
-    await update.message.reply_text(json.dumps({
-        "daily_pnl_pct": st.daily_pnl_pct,
-        "consecutive_losses": st.consecutive_losses,
-        "paused": time.time() < st.pause_until_ts,
-        "open_position": st.open_position.symbol if st.open_position else None,
-        "trailing_floor_pct": st.open_position.trailing_floor_pct if st.open_position else None,
-        "auto_entry_enabled": st.auto_entry_enabled,
-    }))
+    paused = time.time() < st.pause_until_ts
+    text = (
+        f"Status bot\n"
+        f"- Auto entry: {'ON' if st.auto_entry_enabled else 'OFF'}\n"
+        f"- Paused: {'YES' if paused else 'NO'}\n"
+        f"- Daily PnL: {round(st.daily_pnl_pct*100, 2)}%\n"
+        f"- Consecutive losses: {st.consecutive_losses}\n"
+        f"- Open position: {st.open_position.symbol if st.open_position else '-'}\n"
+        f"- Trailing floor: {st.open_position.trailing_floor_pct if st.open_position else '-'}"
+    )
+    await update.message.reply_text(text)
 
 
 async def pause(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -87,12 +117,7 @@ async def pause(update: Update, context: ContextTypes.DEFAULT_TYPE):
     st = store.load()
     st.pause_until_ts = time.time() + 1440 * 60
     store.save(st)
-    await update.message.reply_text(json.dumps({
-        "action": "PAUSE",
-        "duration_minutes": 1440,
-        "reason_code": "MANUAL",
-        "details": {"notes": "manual pause from telegram"}
-    }))
+    await update.message.reply_text("Trading di-pause 24 jam (manual).")
 
 
 async def _execute_close(st, reason_code: str, notes: str):
@@ -143,7 +168,10 @@ async def close(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     st = store.load()
     ok, payload = await _execute_close(st, "MANUAL", "manual close")
-    await update.message.reply_text(json.dumps(payload))
+    if ok:
+        await update.message.reply_text("Posisi berhasil ditutup (manual).")
+    else:
+        await update.message.reply_text(f"Gagal close: {payload.get('reason_code', 'UNKNOWN')}")
 
 
 async def monitor_positions(context: ContextTypes.DEFAULT_TYPE):
@@ -271,7 +299,14 @@ async def signal(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text(json.dumps(no_trade("INSUFFICIENT_DATA", "Invalid JSON payload")))
         return
     out = await _process_signal_payload(payload)
-    await update.message.reply_text(json.dumps(out))
+    if out.get("action") == "OPEN":
+        tok = ((out.get("details") or {}).get("token") or {}).get("symbol", "")
+        await update.message.reply_text(f"OPEN SUCCESS: {tok}")
+    elif out.get("action") == "PAUSE":
+        await update.message.reply_text("Trading di-pause oleh risk control 24 jam.")
+    else:
+        reason = out.get("reason_code", "UNKNOWN")
+        await update.message.reply_text(f"NO TRADE: {reason}")
 
 
 async def autoon(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -280,7 +315,7 @@ async def autoon(update: Update, context: ContextTypes.DEFAULT_TYPE):
     st = store.load()
     st.auto_entry_enabled = True
     store.save(st)
-    await update.message.reply_text(json.dumps({"action": "AUTO_ENTRY", "enabled": True}))
+    await update.message.reply_text("Auto entry: ON")
 
 
 async def autooff(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -289,21 +324,21 @@ async def autooff(update: Update, context: ContextTypes.DEFAULT_TYPE):
     st = store.load()
     st.auto_entry_enabled = False
     store.save(st)
-    await update.message.reply_text(json.dumps({"action": "AUTO_ENTRY", "enabled": False}))
+    await update.message.reply_text("Auto entry: OFF")
 
 
 async def setwatchlist(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not _authorized(update):
         return
     if not context.args:
-        await update.message.reply_text(json.dumps({"action": "WATCHLIST", "notes": "Use /setwatchlist <json_array>"}))
+        await update.message.reply_text("Gunakan: /setwatchlist <json_array>")
         return
     try:
         items = json.loads(" ".join(context.args))
         if not isinstance(items, list):
             raise ValueError("must be array")
         _save_watchlist(items)
-        await update.message.reply_text(json.dumps({"action": "WATCHLIST", "count": len(items)}))
+        await update.message.reply_text(f"Watchlist tersimpan: {len(items)} token")
     except Exception:
         await update.message.reply_text(json.dumps(no_trade("INSUFFICIENT_DATA", "Invalid watchlist JSON array")))
 
@@ -314,7 +349,7 @@ async def scanwatchlist(update: Update, context: ContextTypes.DEFAULT_TYPE):
     try:
         items = await scan_candidates()
         _save_watchlist(items)
-        await update.message.reply_text(json.dumps({"action": "SCAN", "saved": len(items)}))
+        await update.message.reply_text(f"Scan selesai. Kandidat tersimpan: {len(items)}")
     except Exception as e:
         await update.message.reply_text(json.dumps(no_trade("INSUFFICIENT_DATA", f"scan failed: {e}")))
 

@@ -3,6 +3,7 @@ import json
 import logging
 import os
 import time
+import httpx
 from telegram import Update
 from telegram.ext import Application, CommandHandler, ContextTypes
 
@@ -253,6 +254,33 @@ async def monitor_positions(context: ContextTypes.DEFAULT_TYPE):
         logging.exception("monitor_positions error: %s", e)
 
 
+async def _rugcheck_check(mint: str):
+    url = f"https://api.rugcheck.xyz/v1/tokens/{mint}/report"
+    try:
+        async with httpx.AsyncClient(timeout=12) as client:
+            r = await client.get(url)
+            r.raise_for_status()
+            data = r.json()
+    except Exception as e:
+        return False, {"error": f"rugcheck_request_failed: {e}"}
+
+    if data.get("rugged") is True:
+        return False, {"rugged": True}
+
+    risks = data.get("risks") or []
+    dangerous = []
+    for x in risks:
+        txt = (x.get("name") or x.get("description") or "").lower()
+        level = (x.get("level") or x.get("severity") or "").lower()
+        if level in ("high", "critical", "danger") or any(k in txt for k in ["freeze", "mint authority", "honeypot", "blacklist", "scam"]):
+            dangerous.append(x.get("name") or x.get("description") or "risk")
+
+    if dangerous:
+        return False, {"dangerous_risks": dangerous[:5]}
+
+    return True, {"score": data.get("score"), "score_normalised": data.get("score_normalised")}
+
+
 async def _process_signal_payload(payload: dict):
     required = ["symbol", "mint", "age_minutes", "liquidity_usd", "volume_1h_usd", "top5_holder_pct_ex_lp",
                 "freeze_authority_disabled", "mint_authority_disabled", "momentum_positive", "volume_increasing", "wallet_sol"]
@@ -278,6 +306,20 @@ async def _process_signal_payload(payload: dict):
     ignored = _load_ignored_mints()
     if payload.get("mint") in ignored:
         return no_trade("RISK_BLOCK", "Token is ignored/blacklisted", payload.get("symbol", ""), payload.get("mint", ""))
+
+    rug_ok, rug_info = await _rugcheck_check(payload.get("mint", ""))
+    if not rug_ok:
+        return {
+            "action": "NO_TRADE",
+            "router": "JUPITER",
+            "reason_code": "SAFETY_FAIL",
+            "details": {
+                "token": {"symbol": payload.get("symbol", ""), "mint": payload.get("mint", "")},
+                "failed_checks": ["rugcheck_failed"],
+                "notes": "Rugcheck blocked buy",
+                "jupiter_response": rug_info,
+            },
+        }
 
     st = store.load()
     ok, risk_reason = check_global_risk(cfg, st)

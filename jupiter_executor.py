@@ -8,8 +8,10 @@ from solders.transaction import VersionedTransaction
 
 from wallet import keypair_from_base58
 
-JUP_QUOTE_URL = "https://quote-api.jup.ag/v6/quote"
-JUP_SWAP_URL = "https://quote-api.jup.ag/v6/swap"
+# quote-api.jup.ag no longer resolves reliably in this environment.
+# Use Jupiter Lite API endpoints.
+JUP_QUOTE_URL = "https://lite-api.jup.ag/swap/v1/quote"
+JUP_SWAP_URL = "https://lite-api.jup.ag/swap/v1/swap"
 
 
 class JupiterExecutor:

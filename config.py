@@ -24,6 +24,7 @@ class Config:
     max_alloc_pct: float = _f("MAX_ALLOC_PCT", 0.10)
     max_daily_loss_pct: float = _f("MAX_DAILY_LOSS_PCT", 0.20)
     max_consecutive_losses: int = _i("MAX_CONSECUTIVE_LOSSES", 2)
+    cooldown_after_loss_min: int = _i("COOLDOWN_AFTER_LOSS_MIN", 30)
     default_slippage_bps: int = _i("DEFAULT_SLIPPAGE_BPS", 50)
     max_slippage_bps: int = _i("MAX_SLIPPAGE_BPS", 150)
     max_position_minutes: int = _i("MAX_POSITION_MINUTES", 45)

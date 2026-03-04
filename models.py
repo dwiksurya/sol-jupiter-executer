@@ -28,7 +28,7 @@ class Position:
     entry_value_sol: float = 0.0
     opened_at: float = 0.0
     stop_loss_pct: float = -4.0
-    take_profit_pct: float = 10.0
+    take_profit_pct: float = 5.0
     trailing_floor_pct: float = -4.0
     tx_signature: str = ""
 

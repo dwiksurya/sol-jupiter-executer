@@ -239,7 +239,7 @@ async def monitor_positions(context: ContextTypes.DEFAULT_TYPE):
         reason = None
         if pnl_pct <= -4:
             reason = "STOP_LOSS"
-        elif pnl_pct >= 10:
+        elif pnl_pct >= 5:
             reason = "TAKE_PROFIT"
         elif pnl_pct <= p.trailing_floor_pct and p.trailing_floor_pct >= 0:
             reason = "TRAIL_UPDATE"
@@ -309,7 +309,7 @@ async def _process_signal_payload(payload: dict):
         "pair": {"inputMint": SOL_MINT, "outputMint": t.mint},
         "amount": {"type": "SOL", "value": round(size, 6)},
         "slippageBps": min(max(cfg.default_slippage_bps, t.required_slippage_bps), cfg.max_slippage_bps),
-        "risk": {"stopLossPct": 4.0, "takeProfitPct": 10.0, "maxPositionMinutes": cfg.max_position_minutes},
+        "risk": {"stopLossPct": 4.0, "takeProfitPct": 5.0, "maxPositionMinutes": cfg.max_position_minutes},
         "reason_code": "SAFETY_OK_SETUP_OK",
         "details": {"token": {"symbol": t.symbol, "mint": t.mint, "age_minutes": t.age_minutes, "liquidity_usd": t.liquidity_usd, "volume_1h_usd": t.volume_1h_usd}, "confidence": "MEDIUM", "notes": "executor prechecks passed"}
     }
@@ -352,7 +352,7 @@ async def _process_signal_payload(payload: dict):
     st.open_position = Position(
         input_mint=SOL_MINT, output_mint=t.mint, symbol=t.symbol, amount_sol=size,
         token_amount_atomic=int(result.get("outAmount") or 0), entry_value_sol=size,
-        opened_at=time.time(), stop_loss_pct=-4.0, take_profit_pct=10.0,
+        opened_at=time.time(), stop_loss_pct=-4.0, take_profit_pct=5.0,
         trailing_floor_pct=-4.0, tx_signature=result.get("signature", ""),
     )
     store.save(st)

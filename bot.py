@@ -369,7 +369,7 @@ async def scanwatchlist(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
         lines = [f"🔎 Scan selesai. Kandidat tersimpan: {len(items)}"]
         for t in items[:8]:
-            lines.append(f"- {t.get('symbol','UNK')} | liq ${int(float(t.get('liquidity_usd',0))):,} | vol1h ${int(float(t.get('volume_1h_usd',0))):,}")
+            lines.append(f"- {t.get('symbol','UNK')} ({t.get('mint','')}) | liq ${int(float(t.get('liquidity_usd',0))):,} | vol1h ${int(float(t.get('volume_1h_usd',0))):,}")
         await update.message.reply_text("\n".join(lines))
     except Exception as e:
         await update.message.reply_text(f"❌ Scan gagal: {e}")
@@ -395,7 +395,7 @@ async def scanner_loop(context: ContextTypes.DEFAULT_TYPE):
                 for x in items:
                     x["wallet_sol"] = wallet_sol
             _save_watchlist(items)
-            cand_list = [f"{x.get('symbol','UNK')} | liq ${int(float(x.get('liquidity_usd',0))):,} | vol1h ${int(float(x.get('volume_1h_usd',0))):,}" for x in items[:8]]
+            cand_list = [f"{x.get('symbol','UNK')} ({x.get('mint','')}) | liq ${int(float(x.get('liquidity_usd',0))):,} | vol1h ${int(float(x.get('volume_1h_usd',0))):,}" for x in items[:8]]
             await _notify(context, "SCAN_OK", "OK", details={"count": len(items), "candidates": cand_list})
         else:
             await _notify(context, "SCAN_OK", "EMPTY", "no_candidates")

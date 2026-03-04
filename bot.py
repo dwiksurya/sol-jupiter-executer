@@ -21,6 +21,7 @@ logging.basicConfig(filename=cfg.log_file, level=logging.INFO, format="%(asctime
 
 SOL_MINT = "So11111111111111111111111111111111111111112"
 WATCHLIST_FILE = "watchlist.json"
+IGNORED_MINTS_FILE = "ignored_mints.json"
 
 
 def _authorized(update: Update) -> bool:
@@ -38,6 +39,16 @@ def _load_watchlist():
 def _save_watchlist(items):
     with open(WATCHLIST_FILE, "w", encoding="utf-8") as f:
         json.dump(items, f, ensure_ascii=False, indent=2)
+
+
+def _load_ignored_mints():
+    if not os.path.exists(IGNORED_MINTS_FILE):
+        return set()
+    with open(IGNORED_MINTS_FILE, "r", encoding="utf-8") as f:
+        data = json.load(f)
+    if isinstance(data, list):
+        return set(data)
+    return set()
 
 
 def _score_candidate(token: dict) -> float:
@@ -263,6 +274,10 @@ async def _process_signal_payload(payload: dict):
         volume_increasing=bool(payload["volume_increasing"]),
         required_slippage_bps=int(payload.get("required_slippage_bps", cfg.default_slippage_bps)),
     )
+
+    ignored = _load_ignored_mints()
+    if payload.get("mint") in ignored:
+        return no_trade("RISK_BLOCK", "Token is ignored/blacklisted", payload.get("symbol", ""), payload.get("mint", ""))
 
     st = store.load()
     ok, risk_reason = check_global_risk(cfg, st)

@@ -75,7 +75,8 @@ def _format_event_text(event: str, status: str, reason: str = "", details: dict 
     token = details.get("token") if isinstance(details, dict) else None
     if token:
         sym = token.get("symbol", "")
-        lines.append(f"Token: {sym}")
+        mint = token.get("mint", "")
+        lines.append(f"Token: {sym} ({mint})")
 
     failed = details.get("failed_checks") if isinstance(details, dict) else None
     if failed:

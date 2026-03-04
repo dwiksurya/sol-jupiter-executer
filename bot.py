@@ -118,11 +118,13 @@ async def status(update: Update, context: ContextTypes.DEFAULT_TYPE):
     st = store.load()
     paused = time.time() < st.pause_until_ts
     cooldown = time.time() < (st.cooldown_until_ts or 0)
+    token_cd = time.time() < (st.last_loss_until_ts or 0)
     text = (
         f"Status bot\n"
         f"- Auto entry: {'ON' if st.auto_entry_enabled else 'OFF'}\n"
         f"- Paused: {'YES' if paused else 'NO'}\n"
-        f"- Cooldown: {'YES' if cooldown else 'NO'}\n"
+        f"- Cooldown global: {'YES' if cooldown else 'NO'}\n"
+        f"- Cooldown token terakhir rugi: {'YES' if token_cd else 'NO'}\n"
         f"- Daily PnL: {round(st.daily_pnl_pct*100, 2)}%\n"
         f"- Consecutive losses: {st.consecutive_losses}\n"
         f"- Open position: {st.open_position.symbol if st.open_position else '-'}\n"
@@ -172,6 +174,8 @@ async def _execute_close(st, reason_code: str, notes: str):
     if pnl_sol < 0:
         st.consecutive_losses += 1
         st.cooldown_until_ts = time.time() + (cfg.cooldown_after_loss_min * 60)
+        st.last_loss_mint = p.output_mint
+        st.last_loss_until_ts = time.time() + (cfg.cooldown_after_loss_min * 60)
     else:
         st.consecutive_losses = 0
 
@@ -269,9 +273,9 @@ async def _process_signal_payload(payload: dict):
             return {"action": "PAUSE", "duration_minutes": 1440, "reason_code": risk_reason, "details": {"notes": "auto-pause risk control"}}
         return no_trade("RISK_BLOCK", "Risk gate blocked", t.symbol, t.mint)
 
-    if time.time() < (st.cooldown_until_ts or 0):
-        left_min = int((st.cooldown_until_ts - time.time()) / 60) + 1
-        return no_trade("RISK_BLOCK", f"Cooldown active after cut loss ({left_min}m left)", t.symbol, t.mint)
+    if st.last_loss_mint and t.mint == st.last_loss_mint and time.time() < (st.last_loss_until_ts or 0):
+        left_min = int((st.last_loss_until_ts - time.time()) / 60) + 1
+        return no_trade("RISK_BLOCK", f"Token ini baru cut loss, cooldown {left_min}m", t.symbol, t.mint)
 
     failed = token_safety_checks(cfg, t) + setup_checks(t) + slippage_check(cfg, t)
     if failed:

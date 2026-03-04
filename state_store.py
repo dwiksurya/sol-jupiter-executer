@@ -19,6 +19,8 @@ class StateStore:
             consecutive_losses=raw.get("consecutive_losses", 0),
             pause_until_ts=raw.get("pause_until_ts", 0.0),
             cooldown_until_ts=raw.get("cooldown_until_ts", 0.0),
+            last_loss_mint=raw.get("last_loss_mint", ""),
+            last_loss_until_ts=raw.get("last_loss_until_ts", 0.0),
             auto_entry_enabled=raw.get("auto_entry_enabled", False),
         )
         p = raw.get("open_position")

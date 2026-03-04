@@ -41,6 +41,8 @@ class State:
     open_position: Optional[Position] = None
     pause_until_ts: float = 0.0
     cooldown_until_ts: float = 0.0
+    last_loss_mint: str = ""
+    last_loss_until_ts: float = 0.0
     auto_entry_enabled: bool = False
 
 

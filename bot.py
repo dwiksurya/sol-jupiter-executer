@@ -86,6 +86,9 @@ def _format_event_text(event: str, status: str, reason: str = "", details: dict 
         note = details.get("notes")
         if note:
             lines.append(f"Notes: {note}")
+        jup = details.get("jupiter_response")
+        if jup:
+            lines.append(f"Jupiter: {jup}")
         if "count" in details:
             lines.append(f"Count: {details.get('count')}")
 
@@ -285,9 +288,38 @@ async def _process_signal_payload(payload: dict):
         "details": {"token": {"symbol": t.symbol, "mint": t.mint, "age_minutes": t.age_minutes, "liquidity_usd": t.liquidity_usd, "volume_1h_usd": t.volume_1h_usd}, "confidence": "MEDIUM", "notes": "executor prechecks passed"}
     }
 
-    result = await executor.open_position(cmd)
+    try:
+        result = await executor.open_position(cmd)
+    except Exception as e:
+        return {
+            "action": "NO_TRADE",
+            "router": "JUPITER",
+            "reason_code": "SETUP_NOT_MET",
+            "details": {
+                "token": {"symbol": t.symbol, "mint": t.mint},
+                "failed_checks": [],
+                "notes": "Jupiter execution exception",
+                "jupiter_response": {"error": str(e)},
+            },
+        }
+
     if not result.get("ok"):
-        return no_trade("SETUP_NOT_MET", "Executor failed or not confirmed", t.symbol, t.mint)
+        return {
+            "action": "NO_TRADE",
+            "router": "JUPITER",
+            "reason_code": "SETUP_NOT_MET",
+            "details": {
+                "token": {"symbol": t.symbol, "mint": t.mint},
+                "failed_checks": [],
+                "notes": "Executor failed or tx not confirmed",
+                "jupiter_response": {
+                    "signature": result.get("signature"),
+                    "inAmount": result.get("inAmount"),
+                    "outAmount": result.get("outAmount"),
+                    "priceImpactPct": result.get("priceImpactPct"),
+                },
+            },
+        }
 
     if st.day_start_balance_sol <= 0:
         st.day_start_balance_sol = wallet_sol
@@ -299,6 +331,12 @@ async def _process_signal_payload(payload: dict):
     )
     store.save(st)
     cmd["details"]["notes"] = f"opened tx={result.get('signature','')} impact={result.get('priceImpactPct','n/a')}"
+    cmd["details"]["jupiter_response"] = {
+        "signature": result.get("signature"),
+        "inAmount": result.get("inAmount"),
+        "outAmount": result.get("outAmount"),
+        "priceImpactPct": result.get("priceImpactPct"),
+    }
     return cmd
 
 
@@ -422,7 +460,7 @@ async def auto_entry_loop(context: ContextTypes.DEFAULT_TYPE):
         token.setdefault("wallet_sol", st.day_start_balance_sol if st.day_start_balance_sol > 0 else token.get("wallet_sol", 0))
         out = await _process_signal_payload(token)
         if out.get("action") == "OPEN":
-            await _notify(context, "OPEN_SUCCESS", "OK", details=out)
+            await _notify(context, "OPEN_SUCCESS", "OK", details=out.get("details", {}))
             return
         else:
             await _notify(
@@ -430,7 +468,12 @@ async def auto_entry_loop(context: ContextTypes.DEFAULT_TYPE):
                 "OPEN_FAILED",
                 "FAIL",
                 out.get("reason_code", "UNKNOWN"),
-                {"token": out.get("details", {}).get("token", {}), "failed_checks": out.get("details", {}).get("failed_checks", [])},
+                {
+                    "token": out.get("details", {}).get("token", {}),
+                    "failed_checks": out.get("details", {}).get("failed_checks", []),
+                    "notes": out.get("details", {}).get("notes", ""),
+                    "jupiter_response": out.get("details", {}).get("jupiter_response"),
+                },
             )
             return
 
